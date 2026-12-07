@@ -1,0 +1,70 @@
+{
+  "id": "scene_b1047f70",
+  "type": "scene",
+  "name": "Scene 1",
+  "resolution": [
+    1920,
+    1080
+  ],
+  "bg_color": "#181818",
+  "bg_image_path": "",
+  "nodes": [
+    {
+      "id": "dbox_268c7449",
+      "scene_id": "scene_b1047f70",
+      "parent_id": "scene_b1047f70",
+      "name": "Dialog 1",
+      "type": "dialog_box",
+      "is_container": true,
+      "empty_object": true,
+      "render_box": false,
+      "clamp_children": false,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "width": 0,
+      "height": 0,
+      "rotation": 0,
+      "bg_color": "transparent",
+      "border_width": 0,
+      "opacity": 0,
+      "animations": [],
+      "dialog_file_path": "C:\\Data\\Projects\\Game Engine\\novengine\\_unsaved_project_assets\\Dialog\\Dialog 1.dialog.json"
+    }
+  ],
+  "dialog_sequence": [
+    {
+      "dialog_id": "dbox_268c7449",
+      "dialog_name": "Dialog 1",
+      "box_snapshot": {
+        "id": "dbox_268c7449",
+        "scene_id": "scene_b1047f70",
+        "parent_id": "scene_b1047f70",
+        "name": "Dialog 1",
+        "type": "dialog_box",
+        "is_container": true,
+        "empty_object": true,
+        "render_box": false,
+        "clamp_children": false,
+        "visible": true,
+        "x": 0,
+        "y": 0,
+        "width": 0,
+        "height": 0,
+        "rotation": 0,
+        "bg_color": "transparent",
+        "border_width": 0,
+        "opacity": 0,
+        "animations": [],
+        "dialog_file_path": "C:\\Data\\Projects\\Game Engine\\novengine\\_unsaved_project_assets\\Dialog\\Dialog 1.dialog.json"
+      },
+      "children_snapshots": [],
+      "speaker": "",
+      "text_preview": "",
+      "animations": [],
+      "images": [],
+      "step_id": "seq_7da0b3bd",
+      "order": 1
+    }
+  ]
+}

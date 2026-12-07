@@ -1,0 +1,29 @@
+{
+  "id": "dbox_268c7449",
+  "type": "dialog_box",
+  "name": "Dialog 1",
+  "scene_id": "scene_b1047f70",
+  "box": {
+    "id": "dbox_268c7449",
+    "scene_id": "scene_b1047f70",
+    "parent_id": "scene_b1047f70",
+    "name": "Dialog 1",
+    "type": "dialog_box",
+    "is_container": true,
+    "empty_object": true,
+    "render_box": false,
+    "clamp_children": false,
+    "visible": true,
+    "x": 0,
+    "y": 0,
+    "width": 0,
+    "height": 0,
+    "rotation": 0,
+    "bg_color": "transparent",
+    "border_width": 0,
+    "opacity": 0,
+    "animations": [],
+    "dialog_file_path": "C:\\Data\\Projects\\Game Engine\\novengine\\_unsaved_project_assets\\Dialog\\Dialog 1.dialog.json"
+  },
+  "children": []
+}
