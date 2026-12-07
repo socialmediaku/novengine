@@ -1,1 +1,3 @@
 _unsaved_project_assets/
+__pycache__/
+*.pyc
