@@ -1,3 +1,4 @@
+# /components/functions/inspector/opacity_section.pyS
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QWidget, QFormLayout, QHBoxLayout, QSlider, QSpinBox
 from components.functions.inspector.scrubby_widget import ScrubLabel, should_record_history

@@ -1,12 +1,14 @@
 # /components/canvas/scene_viewport.py
+import os
 import json
+import copy
 import math
 from PySide6.QtCore import Qt, QRect, QPoint, QPointF, QSize, QTimer, QEvent
 from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QIcon, QKeySequence, QShortcut, QTransform
 from PySide6.QtWidgets import (
     QApplication, QWidget, QLabel, QComboBox, QHBoxLayout, QSizePolicy,
     QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox, QPushButton,
-    QMenu, QInputDialog
+    QMenu, QInputDialog, QMessageBox
 )
 
 from components.functions.add_item import RESOLUTION_PRESETS
@@ -19,6 +21,9 @@ from components.items.text_item import paint_text_item, paint_dialog_box, Inline
 from components.items.text_pro_item import is_text_pro_type, paint_text_pro_item
 
 
+_CANVAS_DRAG = {"active": False}
+
+
 def is_empty_dialog_container(node_data: dict) -> bool:
     """Mengembalikan True jika node adalah dialog_box kosong (Empty GameObject wadah Sequence)."""
     if not node_data or node_data.get("type") != "dialog_box":
@@ -29,6 +34,13 @@ def is_empty_dialog_container(node_data: dict) -> bool:
         or node_data.get("render_box") is False
         or int(node_data.get("width", 1)) <= 0
     )
+
+
+def is_visual_dialog_box(node_data: dict) -> bool:
+    """Mengembalikan True jika node adalah Single Dialog Box visual (bukan container kosong & bukan panel)."""
+    if not node_data or node_data.get("type") != "dialog_box":
+        return False
+    return not is_empty_dialog_container(node_data)
 
 
 def is_clamping_parent(node_data: dict) -> bool:
@@ -64,7 +76,6 @@ def compute_draw_order(scene: dict) -> list:
 
 
 def is_node_effectively_visible(node_data: dict, manager) -> bool:
-    """Mengembalikan False jika node ini atau salah satu parent-nya dalam status Hide (visible=False)."""
     curr = node_data
     while curr:
         if not curr.get("visible", True):
@@ -77,11 +88,6 @@ def is_node_effectively_visible(node_data: dict, manager) -> bool:
 
 
 def compute_global_transform(node_data: dict, manager) -> tuple[float, float, float, float, float]:
-    """
-    Menghitung (global_x, global_y, width, height, global_angle_deg) dalam koordinat virtual kanvas.
-    Jika item memiliki parent yang berotasi, posisi pusat child ikut berotasi mengelilingi pusat parent.
-    Jika parent adalah dialog_box kosong (Empty GameObject), child menggunakan koordinat layar langsung.
-    """
     vx = float(node_data.get("x", 0))
     vy = float(node_data.get("y", 0))
     vw = float(node_data.get("width", 100))
@@ -114,10 +120,6 @@ def compute_global_transform(node_data: dict, manager) -> tuple[float, float, fl
 
 
 def compute_rotated_bounding_box(cx: float, cy: float, w: float, h: float, angle_deg: float, pad: int = 18) -> QRect:
-    """
-    Menghitung QRect pembungkus terluar dengan margin ekstra (pad) di pinggiran luar box
-    agar area rotasi di sudut luar kotak selalu bisa dijangkau kursor tanpa terpotong.
-    """
     rad = math.radians(angle_deg)
     cos_a = abs(math.cos(rad))
     sin_a = abs(math.sin(rad))
@@ -138,15 +140,142 @@ def paint_panel_with_rotation(painter: QPainter, rect: QRect, node_data: dict, s
     painter.restore()
 
 
+class DialogControlBarWidget(QWidget):
+    """
+    Bar tombol kontrol khusus Dialog Box (Auto, Save, Load, Prev, Next).
+    Tampil sebagai preview non-destruktif di Editor dan tombol aktif penuh di Gameplay.
+    """
+
+    CONTROL_ORDER = ("prev", "auto", "save", "load", "next")
+    DEFAULT_LABELS = {
+        "prev": "Prev",
+        "auto": "Auto",
+        "save": "Save",
+        "load": "Load",
+        "next": "Next",
+    }
+
+    def __init__(self, interactive: bool = False, action_callback=None, parent=None):
+        super().__init__(parent)
+        self.interactive = interactive
+        self.action_callback = action_callback
+        self._buttons: dict[str, QPushButton] = {}
+        self._auto_active = False
+
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        if not interactive:
+            self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(4)
+
+        for key in self.CONTROL_ORDER:
+            btn = QPushButton(self.DEFAULT_LABELS[key], self)
+            btn.setCursor(Qt.PointingHandCursor if interactive else Qt.ArrowCursor)
+            btn.setFocusPolicy(Qt.NoFocus)
+            if key == "auto":
+                btn.setCheckable(True)
+            if interactive and callable(self.action_callback):
+                btn.clicked.connect(lambda _=False, k=key: self.action_callback(k))
+            layout.addWidget(btn)
+            self._buttons[key] = btn
+
+        self._apply_styles(1.0)
+
+    def _apply_styles(self, scale: float):
+        font_px = max(9, min(14, round(11 * scale)))
+        pad_v = max(2, round(3 * scale))
+        pad_h = max(6, round(9 * scale))
+        radius = max(3, round(5 * scale))
+
+        base_style = f"""
+            QPushButton {{
+                background-color: rgba(24, 28, 38, 225);
+                color: #e2e8f0;
+                border: 1px solid #475569;
+                border-radius: {radius}px;
+                padding: {pad_v}px {pad_h}px;
+                font-size: {font_px}px;
+                font-weight: 600;
+            }}
+            QPushButton:hover {{
+                background-color: #334155;
+                border: 1px solid #4da6ff;
+                color: #ffffff;
+            }}
+            QPushButton:checked {{
+                background-color: #1d4ed8;
+                border: 1px solid #60a5fa;
+                color: #ffffff;
+            }}
+        """
+        for btn in self._buttons.values():
+            btn.setStyleSheet(base_style)
+
+    def set_auto_active(self, active: bool):
+        self._auto_active = bool(active)
+        btn = self._buttons.get("auto")
+        if btn:
+            btn.blockSignals(True)
+            btn.setChecked(self._auto_active)
+            btn.setText("Auto: ON" if self._auto_active else self._base_auto_label)
+            btn.blockSignals(False)
+            self.adjustSize()
+
+    def sync_from_node(self, node_data: dict, box_rect: QRect, scale: float):
+        if not is_visual_dialog_box(node_data) or not node_data.get("show_controls", True):
+            self.hide()
+            return
+
+        controls = node_data.get("controls") or {}
+        any_visible = False
+        for key in self.CONTROL_ORDER:
+            cfg = controls.get(key) if isinstance(controls.get(key), dict) else {}
+            enabled = cfg.get("enabled", True)
+            label = str(cfg.get("label") or self.DEFAULT_LABELS[key])
+            btn = self._buttons[key]
+            btn.setVisible(bool(enabled))
+            if key == "auto":
+                self._base_auto_label = label
+                btn.setText("Auto: ON" if self._auto_active else label)
+            else:
+                btn.setText(label)
+            if enabled:
+                any_visible = True
+
+        if not any_visible:
+            self.hide()
+            return
+
+        self._apply_styles(scale)
+        self.adjustSize()
+
+        margin = max(6, round(10 * scale))
+        pos_mode = str(node_data.get("controls_position", "top_right"))
+        bw = self.width()
+        bh = self.height()
+
+        if pos_mode == "bottom_right":
+            x = max(box_rect.left() + margin, box_rect.right() - bw - margin)
+            y = max(box_rect.top() + margin, box_rect.bottom() - bh - margin)
+        else:
+            x = max(box_rect.left() + margin, box_rect.right() - bw - margin)
+            y = box_rect.top() + margin
+
+        self.move(x, y)
+        self.show()
+        self.raise_()
+
+
 class EditableCanvasItem(QWidget):
     """
     Widget interaktif pada Layar:
-- Move (V) + Smart Guides (garis dot kuning) + Shift axis-lock
-- Text Tool (T) -> klik di mana saja pada scene untuk menambah Single Text baru
-- Corner Outside Rotation (rotasi di pinggiran/sudut luar box) + Shift snap 15°
-- Scale (S) / Resize handles + Smart Guides (garis dot kuning presisi tanpa Shift) + Shift aspect-ratio lock
-- Hover Color Preview untuk Text Pro
-- Right-Click Rename & Delete
+    - Move (V) + Smart Guides + Shift axis-lock
+    - Text Tool (T)
+    - Corner Outside Rotation + Shift snap 15°
+    - Scale (S) / Resize handles + Smart Guides
+    - Kontrol bar preview pada Dialog Box (Auto, Save, Load, Prev, Next)
     """
 
     HANDLE_SIZE = 8
@@ -172,6 +301,9 @@ class EditableCanvasItem(QWidget):
         self._unrotated_local_rect = QRect()
         self._hover_corner_rotate = False
         self._is_hovered = False
+
+        self.dialog_control_bar = DialogControlBarWidget(interactive=False, parent=self)
+        self.dialog_control_bar.hide()
 
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WA_Hover, True)
@@ -236,11 +368,15 @@ class EditableCanvasItem(QWidget):
             sh
         )
 
+        if is_visual_dialog_box(self.node_data):
+            self.dialog_control_bar.sync_from_node(self.node_data, self._unrotated_local_rect, scale)
+        else:
+            self.dialog_control_bar.hide()
+
         if self.inline_editor:
             self.inline_editor.setGeometry(self._unrotated_local_rect)
             self.inline_editor.apply_visual_style(scale)
         self.update()
-        self.repaint()
 
     def set_selected(self, state: bool):
         self.selected = state
@@ -249,7 +385,6 @@ class EditableCanvasItem(QWidget):
             if not self.inline_editor:
                 self.setFocus()
         self.update()
-        self.repaint()
 
     def update_hover_from_global_pos(self, global_pos: QPoint):
         if not self.isVisible():
@@ -260,16 +395,16 @@ class EditableCanvasItem(QWidget):
         self._set_hovered(self._unrotated_local_rect.contains(local_box_pos))
 
     def _set_hovered(self, state: bool):
+        if not state and not self._is_hovered:
+            return
         latest = self.manager.get_item_by_id(self.item_id) or self.node_data
         is_pro = is_text_pro_type(latest.get("type", ""))
         new_state = bool(state and is_pro)
         if new_state != self._is_hovered:
             self._is_hovered = new_state
             self.update()
-            self.repaint()
 
     def _to_unrotated_local(self, pos: QPoint) -> QPoint:
-        """Mengubah titik klik widget ke koordinat lokal box sebelum rotasi."""
         if self._global_angle == 0:
             return pos
         c = QPointF(self._unrotated_local_rect.center())
@@ -295,7 +430,6 @@ class EditableCanvasItem(QWidget):
         }
 
     def _outer_corner_rotate_zones(self) -> list[QRect]:
-        """Zona rotasi di pinggiran/sudut luar box (seperti Photoshop/Figma)."""
         r = self._unrotated_local_rect
         m = self.OUTER_ROTATE_MARGIN
         return [
@@ -344,7 +478,7 @@ class EditableCanvasItem(QWidget):
 
         if node_type == "panel":
             paint_panel_with_rotation(painter, draw_rect, self.node_data, scale, angle_override=self._global_angle)
-        elif node_type == "dialog_box" and not is_empty_dialog_container(self.node_data):
+        elif is_visual_dialog_box(self.node_data):
             paint_dialog_box(painter, draw_rect, self.node_data, scale, angle_override=self._global_angle)
         elif is_text_pro_type(node_type):
             paint_text_pro_item(
@@ -407,7 +541,6 @@ class EditableCanvasItem(QWidget):
         super().leaveEvent(event)
 
     def contextMenuEvent(self, event):
-        """Klik kanan pada item: Rename & Delete."""
         self.manager.select_item_by_id(self.item_id)
         menu = QMenu(self)
         menu.setStyleSheet("""
@@ -469,7 +602,7 @@ class EditableCanvasItem(QWidget):
             self.manager.select_item_by_id(self.item_id)
             if self.node_data.get("type") in ("text", "single_text_pro", "dialog_name", "dialog_text"):
                 self._open_inline_text_editor()
-            elif self.node_data.get("type") == "panel":
+            elif self.node_data.get("type") in ("panel", "dialog_box"):
                 trigger_panel_double_click(self, self.node_data, self.manager)
             event.accept()
 
@@ -483,11 +616,11 @@ class EditableCanvasItem(QWidget):
         editor.show()
         editor.setFocus()
         self.inline_editor = editor
-        self.repaint()
+        self.update()
 
     def _on_inline_editor_closed(self):
         self.inline_editor = None
-        self.repaint()
+        self.update()
 
     def mousePressEvent(self, event):
         if self.scene_viewport.current_tool == "text":
@@ -500,6 +633,7 @@ class EditableCanvasItem(QWidget):
             self.manager.select_item_by_id(self.item_id)
             latest = self.manager.get_item_by_id(self.item_id) or self.node_data
             self._drag_mode = self._hit_test(event.position().toPoint())
+            _CANVAS_DRAG["active"] = bool(self._drag_mode)
             self._drag_start_global = event.globalPosition().toPoint()
             self._orig_virtual_rect = QRect(
                 int(latest["x"]),
@@ -560,7 +694,6 @@ class EditableCanvasItem(QWidget):
                 {"rotation": int(new_local_angle)},
                 record_history=False
             )
-            QApplication.processEvents()
             event.accept()
             return
 
@@ -669,10 +802,10 @@ class EditableCanvasItem(QWidget):
             {"x": g.x(), "y": g.y(), "width": g.width(), "height": g.height()},
             record_history=False
         )
-        QApplication.processEvents()
         event.accept()
 
     def mouseReleaseEvent(self, event):
+        _CANVAS_DRAG["active"] = False
         self.canvas.clear_guides()
         if self._drag_mode and self._drag_start_snapshot is not None:
             latest = self.manager.get_item_by_id(self.item_id) or self.node_data
@@ -700,8 +833,6 @@ class EditableCanvasItem(QWidget):
 
 
 class AlignmentGuideOverlay(QWidget):
-    """Overlay transparan di atas kanvas untuk menggambar garis dot kuning horizontal & vertikal."""
-
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
@@ -780,7 +911,7 @@ class SceneViewport(QWidget):
         self.manager = item_manager
         self.load_icon_fn = load_icon_fn or (lambda _: QIcon())
         self.item_widgets = {}
-        self.current_tool = "move"  # "move" | "text" | "rotate" | "scale"
+        self.current_tool = "move"
         self.setFocusPolicy(Qt.StrongFocus)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setStyleSheet("background-color: #222222;")
@@ -896,7 +1027,6 @@ class SceneViewport(QWidget):
     def _collect_snap_targets(
         self, moving_id: str, parent_id: str
     ) -> tuple[list[int], list[int], float, float]:
-        """Mengumpulkan titik target snap X/Y dan offset layar parent."""
         scale = max(0.05, self.stage.get_scale())
         scene = self.manager.scenes.get(self.manager.active_scene_id)
         parent_node = self.manager.get_item_by_id(parent_id) if parent_id else None
@@ -955,10 +1085,6 @@ class SceneViewport(QWidget):
         h: int,
         parent_id: str
     ) -> tuple[int, int, list[int], list[int]]:
-        """
-        Menghitung snap presisi saat Move dan daftar posisi garis dot kuning (vertikal & horizontal)
-        terhadap titik tengah kanvas / parent serta item lain di scene.
-        """
         scale = max(0.05, self.stage.get_scale())
         snap_thresh = max(5, round(7.0 / scale))
         target_xs, target_ys, offset_x_screen, offset_y_screen = self._collect_snap_targets(moving_id, parent_id)
@@ -1014,10 +1140,6 @@ class SceneViewport(QWidget):
         max_h: int,
         parent_id: str,
     ) -> tuple[QRect, list[int], list[int]]:
-        """
-        Menghitung snap presisi pada tepi handle yang ditarik saat Resize/Scale
-        serta menghasilkan garis panduan dot kuning (v_lines, h_lines) tanpa perlu menekan Shift.
-        """
         scale = max(0.05, self.stage.get_scale())
         snap_thresh = max(5, round(7.0 / scale))
         target_xs, target_ys, offset_x_screen, offset_y_screen = self._collect_snap_targets(moving_id, parent_id)
@@ -1115,10 +1237,6 @@ class SceneViewport(QWidget):
         max_h: int,
         parent_id: str,
     ) -> tuple[QRect, list[int], list[int]]:
-        """
-        Menghitung snap presisi saat scaling proporsional dari titik tengah (tool Scale 'S')
-        dan menampilkan garis dot kuning pada tepi yang sejajar.
-        """
         scale = max(0.05, self.stage.get_scale())
         snap_thresh = max(5, round(7.0 / scale))
         target_xs, target_ys, offset_x_screen, offset_y_screen = self._collect_snap_targets(moving_id, parent_id)
@@ -1279,11 +1397,10 @@ class SceneViewport(QWidget):
                 if w:
                     w.node_data = node
                     w.sync_from_data()
-                    w.repaint()
+                    w.update()
         if self.manager.selected_item_id in self.item_widgets:
             self.item_widgets[self.manager.selected_item_id].set_selected(True)
         self.stage.update()
-        self.stage.repaint()
 
     def _on_res_combo_changed(self, idx: int):
         data = self.res_combo.itemData(idx)
@@ -1330,7 +1447,7 @@ class SceneViewport(QWidget):
         y = top_margin + (avail_h - stage_h) // 2
         self.stage.setGeometry(x, y, stage_w, stage_h)
         self.lbl_watermark.setGeometry(0, 0, stage_w, stage_h)
-        self.stage.repaint()
+        self.stage.update()
 
         scene = self.manager.scenes.get(self.manager.active_scene_id)
         if scene:
@@ -1351,7 +1468,7 @@ class SceneViewport(QWidget):
         if not scene_id:
             self.lbl_watermark.setText("Tidak ada Scene aktif")
             self.lbl_watermark.show()
-            self.stage.repaint()
+            self.stage.update()
             return
 
         scene = self.manager.scenes.get(scene_id)
@@ -1362,7 +1479,6 @@ class SceneViewport(QWidget):
         has_bg_img = bool(scene.get("bg_image_path"))
         self.lbl_watermark.setVisible(len(scene["nodes"]) == 0 and not has_bg_img)
         self.stage.update()
-        self.stage.repaint()
 
         for node in compute_draw_order(scene):
             self._spawn_widget(node)
@@ -1406,7 +1522,7 @@ class SceneViewport(QWidget):
             w.setVisible(is_vis)
             if is_vis:
                 w.sync_from_data()
-                w.repaint()
+                w.update()
 
         scene = self.manager.scenes.get(self.manager.active_scene_id)
         if not scene:
@@ -1423,14 +1539,12 @@ class SceneViewport(QWidget):
             for node in compute_draw_order(item_data):
                 self._sync_node_and_descendants(node["id"])
             self.stage.update()
-            self.stage.repaint()
             return
 
         node_id = item_data.get("id")
         if node_id:
             self._sync_node_and_descendants(node_id)
             self.stage.update()
-            self.stage.repaint()
 
     def _on_item_deleted(self, item_id: str, item_type: str):
         if item_id in self.item_widgets:
@@ -1491,7 +1605,7 @@ class SceneViewport(QWidget):
 
 
 class GameplayStageItem(QWidget):
-    """Item pada GameplayViewport dengan dukungan rotasi hierarki parent-child, typewriter, hover Text Pro, & animasi."""
+    """Item pada GameplayViewport dengan dukungan rotasi, typewriter, hover Text Pro, & tombol kontrol Dialog Box."""
 
     def __init__(
         self,
@@ -1499,6 +1613,8 @@ class GameplayStageItem(QWidget):
         scale: float,
         unrotated_rect: QRect,
         global_angle: float,
+        on_dialog_control=None,
+        auto_enabled: bool = False,
         parent=None
     ):
         super().__init__(parent)
@@ -1515,6 +1631,16 @@ class GameplayStageItem(QWidget):
         self._visible_chars = len(self._full_text)
         self._timer = None
         self._anim_player = AnimationRuntimePlayer(self, node_data, scale=scale)
+
+        self.dialog_control_bar = None
+        if is_visual_dialog_box(node_data):
+            self.dialog_control_bar = DialogControlBarWidget(
+                interactive=True,
+                action_callback=on_dialog_control,
+                parent=self,
+            )
+            self.dialog_control_bar.set_auto_active(auto_enabled)
+            self.dialog_control_bar.sync_from_node(node_data, self._unrotated_local_rect, scale)
 
     def _to_unrotated_local(self, pos: QPoint) -> QPoint:
         if self._global_angle == 0:
@@ -1573,7 +1699,6 @@ class GameplayStageItem(QWidget):
         self._anim_player.start()
 
     def _is_player_animating(self) -> bool:
-        """Memeriksa apakah AnimationRuntimePlayer masih menjalankan animasi."""
         if self._anim_player is None:
             return False
         for attr in ("is_running", "is_active", "_running", "_active"):
@@ -1635,7 +1760,7 @@ class GameplayStageItem(QWidget):
 
         if node_type == "panel":
             paint_panel_with_rotation(painter, draw_rect, self.node_data, self.scale, angle_override=self._global_angle)
-        elif node_type == "dialog_box" and not is_empty_dialog_container(self.node_data):
+        elif is_visual_dialog_box(self.node_data):
             paint_dialog_box(painter, draw_rect, self.node_data, self.scale, angle_override=self._global_angle)
         elif is_text_pro_type(node_type):
             render_data = dict(self.node_data)
@@ -1661,6 +1786,8 @@ class GameplayViewport(QWidget):
         super().__init__(parent)
         self.manager = item_manager
         self._gameplay_items = []
+        self._auto_advance_enabled = False
+        self._auto_wait_elapsed_ms = 0
         self.setFocusPolicy(Qt.StrongFocus)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setStyleSheet("background-color: #161616;")
@@ -1676,17 +1803,183 @@ class GameplayViewport(QWidget):
         )
         self.lbl_info.move(10, 8)
 
+        # Timer Auto-Advance untuk Dialog Box
+        self._auto_timer = QTimer(self)
+        self._auto_timer.setInterval(120)
+        self._auto_timer.timeout.connect(self._on_auto_tick)
+
         app = QApplication.instance()
         if app:
             app.installEventFilter(self)
 
+        self._refresh_timer = QTimer(self)
+        self._refresh_timer.setSingleShot(True)
+        self._refresh_timer.setInterval(120)
+        self._refresh_timer.timeout.connect(self._refresh)
+
         self.manager.resolution_changed.connect(lambda w, h: self._refresh())
         self.manager.scene_selected.connect(lambda _: self._refresh())
         self.manager.node_added.connect(lambda *_: self._refresh())
-        self.manager.node_updated.connect(lambda _: self._refresh())
+        self.manager.node_updated.connect(self._on_manager_node_updated)
         self.manager.item_deleted.connect(lambda *_: self._refresh())
         self.manager.nodes_reordered.connect(lambda _: self._refresh())
         self.manager.project_reloaded.connect(self._refresh)
+
+    def _find_timeline_controller(self):
+        """Mencari panel Sequence/Timeline pada window induk untuk navigasi Prev/Next/Auto."""
+        win = self.window()
+        if not win:
+            return None
+        for attr in ("timeline_panel", "sequence_panel", "dialog_timeline"):
+            ctrl = getattr(win, attr, None)
+            if ctrl is not None:
+                return ctrl
+        for w in win.findChildren(QWidget):
+            if hasattr(w, "step_forward") or hasattr(w, "handle_gameplay_click"):
+                return w
+        return None
+
+    def _get_active_auto_delay_ms(self) -> int:
+        scene = self.manager.scenes.get(self.manager.active_scene_id)
+        if not scene:
+            return 1800
+        for node in scene.get("nodes", []):
+            if is_visual_dialog_box(node) and is_node_effectively_visible(node, self.manager):
+                controls = node.get("controls") or {}
+                auto_cfg = controls.get("auto") if isinstance(controls.get("auto"), dict) else {}
+                return max(300, int(auto_cfg.get("delay_ms", node.get("auto_delay_ms", 1800))))
+        return 1800
+
+    def _set_auto_advance(self, enabled: bool):
+        self._auto_advance_enabled = bool(enabled)
+        self._auto_wait_elapsed_ms = 0
+        if self._auto_advance_enabled:
+            self._auto_timer.start()
+        else:
+            self._auto_timer.stop()
+
+        for item in self._gameplay_items:
+            if item.dialog_control_bar:
+                item.dialog_control_bar.set_auto_active(self._auto_advance_enabled)
+
+    def _on_auto_tick(self):
+        if not self.isVisible() or not self._auto_advance_enabled:
+            self._auto_timer.stop()
+            return
+        if self.is_animating():
+            self._auto_wait_elapsed_ms = 0
+            return
+
+        self._auto_wait_elapsed_ms += self._auto_timer.interval()
+        if self._auto_wait_elapsed_ms >= self._get_active_auto_delay_ms():
+            self._auto_wait_elapsed_ms = 0
+            if not self._advance_dialog_step():
+                self._set_auto_advance(False)
+
+    def _advance_dialog_step(self) -> bool:
+        if self._complete_all_typewriters():
+            return True
+        ctrl = self._find_timeline_controller()
+        if ctrl:
+            if hasattr(ctrl, "step_forward"):
+                res = ctrl.step_forward()
+                return True if res is None else bool(res)
+            if hasattr(ctrl, "handle_gameplay_click"):
+                res = ctrl.handle_gameplay_click(self)
+                return True if res is None else bool(res)
+        return False
+
+    def _rewind_dialog_step(self) -> bool:
+        ctrl = self._find_timeline_controller()
+        if ctrl:
+            for method_name in ("step_backward", "prev_step", "go_previous"):
+                fn = getattr(ctrl, method_name, None)
+                if callable(fn):
+                    res = fn()
+                    return True if res is None else bool(res)
+        return False
+
+    def _get_save_slot_path(self) -> str:
+        assets_dir = getattr(self.manager, "current_assets_dir", os.getcwd())
+        os.makedirs(assets_dir, exist_ok=True)
+        return os.path.join(assets_dir, "quicksave_slot_1.json")
+
+    def _save_gameplay_state(self):
+        ctrl = self._find_timeline_controller()
+        step_idx = None
+        if ctrl:
+            for attr in ("current_step_index", "active_step_index", "_current_index", "current_index"):
+                val = getattr(ctrl, attr, None)
+                if isinstance(val, int):
+                    step_idx = val
+                    break
+
+        payload = {
+            "active_scene_id": self.manager.active_scene_id,
+            "selected_item_id": self.manager.selected_item_id,
+            "timeline_step_index": step_idx,
+            "scenes": copy.deepcopy(self.manager.scenes),
+        }
+        save_path = self._get_save_slot_path()
+        try:
+            with open(save_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+            self.lbl_info.setText(f"Gameplay Output: {self.manager.canvas_width} × {self.manager.canvas_height}  |  Saved!")
+            self.lbl_info.adjustSize()
+        except OSError as exc:
+            QMessageBox.warning(self, "Save Gagal", f"Gagal menyimpan state:\n{exc}")
+
+    def _load_gameplay_state(self):
+        save_path = self._get_save_slot_path()
+        if not os.path.isfile(save_path):
+            QMessageBox.information(self, "Load", "Belum ada data Save pada slot ini.")
+            return
+        try:
+            with open(save_path, "r", encoding="utf-8") as f:
+                payload = json.load(f)
+            if isinstance(payload.get("scenes"), dict):
+                self.manager.scenes = copy.deepcopy(payload["scenes"])
+            active_id = payload.get("active_scene_id")
+            if active_id and active_id in self.manager.scenes:
+                self.manager.select_item_by_id(active_id)
+
+            step_idx = payload.get("timeline_step_index")
+            ctrl = self._find_timeline_controller()
+            if ctrl and isinstance(step_idx, int):
+                for method_name in ("jump_to_step", "go_to_step", "select_step"):
+                    fn = getattr(ctrl, method_name, None)
+                    if callable(fn):
+                        fn(step_idx)
+                        break
+
+            self._refresh()
+            self.lbl_info.setText(f"Gameplay Output: {self.manager.canvas_width} × {self.manager.canvas_height}  |  Loaded!")
+            self.lbl_info.adjustSize()
+        except Exception as exc:
+            QMessageBox.warning(self, "Load Gagal", f"Gagal memuat state:\n{exc}")
+
+    def handle_dialog_control_action(self, action_key: str):
+        self._auto_wait_elapsed_ms = 0
+        if action_key == "auto":
+            self._set_auto_advance(not self._auto_advance_enabled)
+        elif action_key == "prev":
+            self._set_auto_advance(False)
+            self._rewind_dialog_step()
+        elif action_key == "next":
+            self._advance_dialog_step()
+        elif action_key == "save":
+            self._save_gameplay_state()
+        elif action_key == "load":
+            self._set_auto_advance(False)
+            self._load_gameplay_state()
+
+    def _on_manager_node_updated(self, *_args):
+        if not self.isVisible():
+            return
+        if _CANVAS_DRAG["active"]:
+            self._refresh_timer.start()
+            return
+        self._refresh()
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.MouseMove and self.isVisible():
@@ -1700,16 +1993,18 @@ class GameplayViewport(QWidget):
         self._refresh()
         self.setFocus()
 
+    def hideEvent(self, event):
+        self._set_auto_advance(False)
+        super().hideEvent(event)
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self._refresh()
 
     def is_animating(self) -> bool:
-        """Mengembalikan True jika ada item pada Gameplay yang masih menjalankan typewriter atau animasi."""
         return any(item.is_typing() for item in self._gameplay_items)
 
     def finish_animation(self) -> bool:
-        """Menyelesaikan seluruh animasi & typewriter yang sedang berjalan pada dialog aktif."""
         return self._complete_all_typewriters()
 
     def _complete_all_typewriters(self) -> bool:
@@ -1796,7 +2091,15 @@ class GameplayViewport(QWidget):
                 sh
             )
 
-            item_w = GameplayStageItem(node, scale, unrotated_local, g_angle, parent=self.stage)
+            item_w = GameplayStageItem(
+                node,
+                scale,
+                unrotated_local,
+                g_angle,
+                on_dialog_control=self.handle_dialog_control_action,
+                auto_enabled=self._auto_advance_enabled,
+                parent=self.stage,
+            )
             item_w.setGeometry(bbox)
             item_w.show()
             item_w.raise_()

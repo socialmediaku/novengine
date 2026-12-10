@@ -1,3 +1,4 @@
+# /components/functions/inspector/typography_section.py
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,

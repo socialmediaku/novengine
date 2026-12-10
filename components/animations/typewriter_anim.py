@@ -1,3 +1,4 @@
+# /components/animations/typewriter_anim.py
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QLabel
 

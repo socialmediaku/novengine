@@ -1,4 +1,3 @@
-
 # components/alerts/save_alert.py
 
 from PySide6.QtCore import Qt

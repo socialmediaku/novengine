@@ -1,3 +1,4 @@
+# /components/items/dialog_template_item.py
 import uuid
 from components.items.dialog_single_item import (
     create_single_dialog_data,

@@ -1,3 +1,4 @@
+# /components/animations/fade_anim.py
 from PySide6.QtCore import QPropertyAnimation, QEasingCurve
 from PySide6.QtWidgets import QWidget, QGraphicsOpacityEffect
 

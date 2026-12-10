@@ -1,7 +1,7 @@
 # /components/panels/dialog_panel.py
 import copy
 import uuid
-from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal, QAbstractAnimation
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QWidget, QListWidgetItem, QSizePolicy, QStyle
 
@@ -29,6 +29,7 @@ class DialogPanel(QWidget):
         self._active_step_index: int = -1
         self._is_playing_preview: bool = False
         self._internal_sync: bool = False
+        self._step_animation_completed: bool = False
 
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         setup_dialog_panel_ui(self)
@@ -49,6 +50,12 @@ class DialogPanel(QWidget):
         self.seq_list.model().rowsMoved.connect(self._on_rows_reordered_by_drag)
 
     def _connect_signals(self):
+        # Debounce: node_updated dikirim pada SETIAP mouse-move saat drag; rebuild list cukup sekali setelah berhenti.
+        self._node_updated_timer = QTimer(self)
+        self._node_updated_timer.setSingleShot(True)
+        self._node_updated_timer.setInterval(200)
+        self._node_updated_timer.timeout.connect(self._flush_node_updated)
+
         self.manager.scene_created.connect(lambda _: self.refresh_sequence_view())
         self.manager.scene_selected.connect(lambda _: self.refresh_sequence_view())
         self.manager.node_added.connect(self._on_node_added)
@@ -163,6 +170,16 @@ class DialogPanel(QWidget):
         for idx, step in enumerate(existing_seq):
             latest = self._collect_dialog_bundle_from_scene(scene, step["dialog_id"])
             if latest:
+                # Pertahankan full_text asli jika saat ini node sedang dalam animasi typewriter
+                old_full = step.get("full_text_map", {})
+                new_full = {}
+                for c in latest.get("children_snapshots", []):
+                    cid = c.get("id")
+                    txt = c.get("text", "")
+                    if cid:
+                        prev_txt = old_full.get(cid, "")
+                        new_full[cid] = prev_txt if (prev_txt and len(prev_txt) > len(txt)) else txt
+                latest["full_text_map"] = new_full
                 step.update(latest)
             step["order"] = idx + 1
 
@@ -177,6 +194,11 @@ class DialogPanel(QWidget):
     def _on_node_updated(self, node_data: dict):
         if self._internal_sync:
             return
+        self._node_updated_timer.start()
+
+    def _flush_node_updated(self):
+        if self._internal_sync:
+            return
         scene = self._get_active_scene()
         if not scene:
             return
@@ -189,6 +211,13 @@ class DialogPanel(QWidget):
         self.refresh_sequence_view()
 
     def _get_step_icon(self) -> QIcon:
+        cached = getattr(self, "_step_icon_cache", None)
+        if cached is None:
+            cached = self._build_step_icon()
+            self._step_icon_cache = cached
+        return cached
+
+    def _build_step_icon(self) -> QIcon:
         if callable(self.load_icon):
             ic = self.load_icon("dialog_box")
             if not ic.isNull():
@@ -400,6 +429,7 @@ class DialogPanel(QWidget):
             return
 
         self._active_step_index = step_index
+        self._step_animation_completed = False
         active_step = seq[step_index]
         active_dialog_id = active_step.get("dialog_id")
 
@@ -475,6 +505,7 @@ class DialogPanel(QWidget):
         seq = self._ensure_scene_sequence(scene)
         if seq:
             self._active_step_index = 0
+            self._step_animation_completed = False
             self.activate_sequence_step(0)
 
     def current_step_has_animation(self) -> bool:
@@ -493,80 +524,158 @@ class DialogPanel(QWidget):
                 return True
         return False
 
-    def handle_gameplay_click(self, gameplay_viewport=None):
+    def _detect_and_finish_viewport_animation(self, gameplay_viewport) -> bool:
+        """
+        Mendeteksi semua bentuk animasi aktif di GameplayViewport (QTimer, QAbstractAnimation,
+        flag boolean, maupun typewriter child item) dan menyelesaikannya secara instan.
+        Mengembalikan True jika ada animasi yang baru saja di-skip/diselesaikan.
+        """
+        if gameplay_viewport is None:
+            return False
+
+        # 1. Cek method khusus finish/skip animasi di GameplayViewport terlebih dahulu
+        for check_fn_name, finish_fn_name in (
+            ("is_animating", "finish_animation"),
+            ("is_typing", "finish_typewriter"),
+            ("has_active_animation", "complete_animation"),
+            ("is_playing_animation", "skip_text_animation"),
+        ):
+            check_fn = getattr(gameplay_viewport, check_fn_name, None)
+            finish_fn = getattr(gameplay_viewport, finish_fn_name, None)
+            if callable(check_fn) and callable(finish_fn):
+                try:
+                    if check_fn() is True:
+                        finish_fn()
+                        return True
+                except TypeError:
+                    pass
+
+        # 2. Kumpulkan seluruh QTimer aktif (baik QObject child maupun atribut langsung)
+        active_timers: list[QTimer] = [
+            t for t in gameplay_viewport.findChildren(QTimer)
+            if t.isActive() and t.interval() > 0
+        ]
+        for attr_name in dir(gameplay_viewport):
+            if attr_name.startswith("__"):
+                continue
+            val = getattr(gameplay_viewport, attr_name, None)
+            if isinstance(val, QTimer) and val.isActive() and val.interval() > 0:
+                if val not in active_timers:
+                    active_timers.append(val)
+
+        # 3. Kumpulkan seluruh QAbstractAnimation (QPropertyAnimation / QVariantAnimation) yang berjalan
+        active_qanims: list[QAbstractAnimation] = [
+            a for a in gameplay_viewport.findChildren(QAbstractAnimation)
+            if a.state() == QAbstractAnimation.Running
+        ]
+        for attr_name in dir(gameplay_viewport):
+            if attr_name.startswith("__"):
+                continue
+            val = getattr(gameplay_viewport, attr_name, None)
+            if isinstance(val, QAbstractAnimation) and val.state() == QAbstractAnimation.Running:
+                if val not in active_qanims:
+                    active_qanims.append(val)
+
+        # 4. Cek flag boolean animasi di viewport maupun scene/item di dalamnya
+        flag_active = False
+        for attr_name in dir(gameplay_viewport):
+            if attr_name.startswith("__"):
+                continue
+            if any(k in attr_name.lower() for k in ("animat", "typing", "typewriter", "playing_text")):
+                val = getattr(gameplay_viewport, attr_name, None)
+                if isinstance(val, bool) and val:
+                    flag_active = True
+                    break
+
+        # 5. Cek apakah ada teks dialog yang sedang terpotong oleh efek typewriter
+        scene = self._get_active_scene()
+        truncated_targets: list[tuple[str, str]] = []
+        if scene:
+            seq = scene.get("dialog_sequence", [])
+            if 0 <= self._active_step_index < len(seq):
+                step = seq[self._active_step_index]
+                full_map = step.get("full_text_map", {})
+                nodes = scene.get("nodes", [])
+                node_map = {n["id"]: n for n in nodes}
+                for child in step.get("children_snapshots", []):
+                    cid = child.get("id")
+                    full_txt = full_map.get(cid) or child.get("text", "")
+                    cur_node = node_map.get(cid)
+                    cur_txt = cur_node.get("text", "") if cur_node else ""
+                    if cid and full_txt and len(cur_txt) < len(full_txt):
+                        truncated_targets.append((cid, full_txt))
+
+        is_animating = bool(active_timers or active_qanims or flag_active or truncated_targets)
+
+        # Fallback untuk Dialog #1 saat baru tampil jika memiliki animasi terdaftar dan belum di-skip
+        if not is_animating and not self._step_animation_completed and self.current_step_has_animation():
+            # Periksa apakah viewport punya method finish_animation yang bisa langsung dipanggil
+            for finish_method in (
+                "finish_animation",
+                "complete_animation",
+                "skip_text_animation",
+                "finish_typewriter",
+                "complete_current_animation",
+                "reveal_all_text",
+            ):
+                fn = getattr(gameplay_viewport, finish_method, None)
+                if callable(fn):
+                    fn()
+                    self._step_animation_completed = True
+                    return True
+
+        if not is_animating:
+            return False
+
+        # Hentikan timer & langsung lompatkan QAbstractAnimation ke akhir (setCurrentTime(totalDuration))
+        for t in active_timers:
+            t.stop()
+
+        for anim in active_qanims:
+            total_dur = anim.totalDuration()
+            if total_dur > 0:
+                anim.setCurrentTime(total_dur)
+            anim.stop()
+
+        for finish_method in (
+            "finish_animation",
+            "complete_animation",
+            "skip_text_animation",
+            "finish_typewriter",
+            "complete_current_animation",
+            "stop_animation",
+            "reveal_all_text",
+        ):
+            fn = getattr(gameplay_viewport, finish_method, None)
+            if callable(fn):
+                fn()
+                break
+
+        for flag_name in ("is_animating", "_is_animating", "is_text_animating", "typing_active"):
+            if hasattr(gameplay_viewport, flag_name):
+                setattr(gameplay_viewport, flag_name, False)
+
+        # Pulihkan teks penuh jika sempat terpotong typewriter
+        for cid, full_txt in truncated_targets:
+            self.manager.update_item_properties(cid, {"text": full_txt}, record_history=False)
+
+        if hasattr(gameplay_viewport, "update"):
+            gameplay_viewport.update()
+
+        self._step_animation_completed = True
+        return True
+
+    def handle_gameplay_click(self, gameplay_viewport=None) -> bool:
         """
         Logika klik layar Gameplay standar Visual Novel:
-        - Klik 1 (saat animasi masih berjalan): selesaikan animasi secara instan & tahan di step ini.
-        - Klik 2 (setelah animasi selesai, atau jika dialog tidak punya animasi): lanjut ke step berikutnya.
+        - Klik 1 (saat animasi masih berjalan): selesaikan animasi secara instan & tahan di step ini (return True).
+        - Klik 2 (setelah animasi selesai, atau jika dialog tidak punya animasi): lanjut ke step berikutnya (return False).
         """
-        if gameplay_viewport is not None:
-            is_animating = False
-            for attr_name in dir(gameplay_viewport):
-                if any(k in attr_name.lower() for k in ("animat", "typing", "typewriter", "playing_text")):
-                    val = getattr(gameplay_viewport, attr_name, None)
-                    if isinstance(val, bool) and val:
-                        is_animating = True
-                        break
-                    if callable(val) and not attr_name.startswith("__"):
-                        try:
-                            if val() is True:
-                                is_animating = True
-                                break
-                        except TypeError:
-                            pass
-
-            active_timers = [
-                t for t in gameplay_viewport.findChildren(QTimer)
-                if t.isActive() and t.interval() > 0
-            ]
-            for attr_name in dir(gameplay_viewport):
-                val = getattr(gameplay_viewport, attr_name, None)
-                if isinstance(val, QTimer) and val.isActive() and val.interval() > 0:
-                    if val not in active_timers:
-                        active_timers.append(val)
-
-            if active_timers:
-                is_animating = True
-
-            if is_animating:
-                handled = False
-                for finish_method in (
-                    "finish_animation",
-                    "complete_animation",
-                    "skip_text_animation",
-                    "finish_typewriter",
-                    "complete_current_animation",
-                    "stop_animation",
-                    "reveal_all_text",
-                ):
-                    fn = getattr(gameplay_viewport, finish_method, None)
-                    if callable(fn):
-                        fn()
-                        handled = True
-                        break
-
-                if not handled:
-                    for t in active_timers:
-                        t.stop()
-                    for flag_name in ("is_animating", "_is_animating", "is_text_animating", "typing_active"):
-                        if hasattr(gameplay_viewport, flag_name):
-                            setattr(gameplay_viewport, flag_name, False)
-
-                    scene = self._get_active_scene()
-                    if scene:
-                        seq = scene.get("dialog_sequence", [])
-                        if 0 <= self._active_step_index < len(seq):
-                            step = seq[self._active_step_index]
-                            for child in step.get("children_snapshots", []):
-                                cid = child.get("id")
-                                full_txt = child.get("text")
-                                if cid and full_txt is not None:
-                                    self.manager.update_item_properties(
-                                        cid, {"text": full_txt}, record_history=False
-                                    )
-                return
+        if self._detect_and_finish_viewport_animation(gameplay_viewport):
+            return True
 
         self.step_forward()
+        return False
 
     def get_runtime_sequence(self, scene_id: str = None) -> list:
         """

@@ -1,3 +1,6 @@
+/_unsaved_project_assets/
 _unsaved_project_assets/
+# Python cache
 __pycache__/
+*.py[cod]
 *.pyc

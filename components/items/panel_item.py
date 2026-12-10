@@ -11,6 +11,8 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QFormLayout
 
+from components.functions.pixmap_cache import get_pixmap
+
 from components.items.base_item import (
     BaseInspectorSection,
     ColorPickerButton,
@@ -104,7 +106,7 @@ def paint_panel_item(
 
     image_loaded = False
     if img_path and os.path.isfile(img_path):
-        pix = QPixmap(img_path)
+        pix = get_pixmap(img_path)
         if not pix.isNull():
             painter.drawPixmap(rect, pix)
             image_loaded = True

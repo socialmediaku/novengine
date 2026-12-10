@@ -4,7 +4,7 @@ import json
 import copy
 import uuid
 import shutil
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, Signal, QTimer
 
 from components.items.scene_item import create_scene_data
 from components.items.panel_item import create_panel_data
@@ -70,6 +70,16 @@ class ItemManager(QObject):
         self._undo_stack = []
         self._redo_stack = []
         self._is_restoring_history = False
+
+        # Index id -> (scene_id, posisi) untuk get_item_by_id (selalu diverifikasi sebelum dipakai).
+        self._node_lookup: dict[str, tuple[str, int]] = {}
+
+        # Penulisan file .dialog.json ditunda (debounce) agar tidak menulis disk di setiap mouse-move saat drag.
+        self._dialog_sync_pending: set[str] = set()
+        self._dialog_sync_timer = QTimer(self)
+        self._dialog_sync_timer.setSingleShot(True)
+        self._dialog_sync_timer.setInterval(350)
+        self._dialog_sync_timer.timeout.connect(self.flush_pending_dialog_files)
 
     def _derive_assets_dir_for_project(self, project_file_path: str) -> str:
         folder = os.path.dirname(os.path.abspath(project_file_path))
@@ -154,11 +164,11 @@ class ItemManager(QObject):
     def push_custom_snapshot(self, snapshot: dict):
         if self._is_restoring_history or not snapshot:
             return
-        current = self.capture_snapshot()
-        if snapshot["scenes"] == current["scenes"] and (
-            snapshot["canvas_width"] == current["canvas_width"]
-            and snapshot["canvas_height"] == current["canvas_height"]
-            and snapshot["active_scene_id"] == current["active_scene_id"]
+        # Bandingkan langsung dengan state hidup (tanpa membuat deepcopy hanya untuk dibandingkan).
+        if snapshot["scenes"] == self.scenes and (
+            snapshot["canvas_width"] == int(self.canvas_width)
+            and snapshot["canvas_height"] == int(self.canvas_height)
+            and snapshot["active_scene_id"] == self.active_scene_id
         ):
             return
         if self._undo_stack and self._undo_stack[-1]["scenes"] == snapshot["scenes"] and (
@@ -166,7 +176,8 @@ class ItemManager(QObject):
             and self._undo_stack[-1]["canvas_height"] == snapshot["canvas_height"]
         ):
             return
-        self._undo_stack.append(copy.deepcopy(snapshot))
+        # `snapshot` selalu hasil capture_snapshot() (sudah deepcopy independen) dan hanya di-push sekali.
+        self._undo_stack.append(snapshot)
         if len(self._undo_stack) > 60:
             self._undo_stack.pop(0)
         self._redo_stack.clear()
@@ -197,6 +208,7 @@ class ItemManager(QObject):
         self._is_restoring_history = True
         try:
             self.scenes = copy.deepcopy(state["scenes"])
+            self._node_lookup.clear()
             self.active_scene_id = state.get("active_scene_id")
             self.selected_item_id = state.get("selected_item_id")
             self.canvas_width = int(state.get("canvas_width", 1920))
@@ -273,6 +285,24 @@ class ItemManager(QObject):
         return None
 
     def _sync_dialog_file_for_box(self, box_id: str):
+        """Menjadwalkan penulisan file .dialog.json (debounce 350 ms) alih-alih menulis disk setiap perubahan."""
+        if not box_id:
+            return
+        self._dialog_sync_pending.add(box_id)
+        self._dialog_sync_timer.start()
+
+    def flush_pending_dialog_files(self):
+        """Menulis seluruh file .dialog.json yang tertunda. Dipanggil timer, dan sebelum save/load project."""
+        self._dialog_sync_timer.stop()
+        pending = list(self._dialog_sync_pending)
+        self._dialog_sync_pending.clear()
+        for box_id in pending:
+            try:
+                self._write_dialog_file_for_box(box_id)
+            except Exception as exc:  # satu file gagal tidak boleh membatalkan yang lain
+                print(f"[DIALOG-SYNC] Gagal menulis file dialog untuk {box_id}: {exc}")
+
+    def _write_dialog_file_for_box(self, box_id: str):
         """Menyinkronkan perubahan node dialog_box beserta seluruh keturunannya jika file .dialog.json ada."""
         box_node = self.get_item_by_id(box_id)
         if not box_node or box_node.get("type") != "dialog_box":
@@ -298,6 +328,7 @@ class ItemManager(QObject):
         ensure_dialog_folder_and_file(self.current_assets_dir, bundle)
 
     def save_to_file(self, file_path: str) -> bool:
+        self.flush_pending_dialog_files()
         target_assets_dir = self._derive_assets_dir_for_project(file_path)
         self._migrate_asset_paths(self.current_assets_dir, target_assets_dir)
 
@@ -338,6 +369,8 @@ class ItemManager(QObject):
         return True
 
     def load_from_file(self, file_path: str) -> bool:
+        self._dialog_sync_timer.stop()
+        self._dialog_sync_pending.clear()
         with open(file_path, "r", encoding="utf-8") as f:
             payload = json.load(f)
 
@@ -384,12 +417,25 @@ class ItemManager(QObject):
     def get_item_by_id(self, item_id: str) -> dict:
         if not item_id:
             return None
-        if item_id in self.scenes:
-            return self.scenes[item_id]
-        for scene in self.scenes.values():
-            for node in scene["nodes"]:
+        scenes = self.scenes
+        if item_id in scenes:
+            return scenes[item_id]
+
+        # Jalur cepat: index selalu diverifikasi terhadap list node yang hidup, jadi tidak pernah basi.
+        hit = self._node_lookup.get(item_id)
+        if hit is not None:
+            scene = scenes.get(hit[0])
+            if scene is not None:
+                nodes = scene["nodes"]
+                if hit[1] < len(nodes) and nodes[hit[1]]["id"] == item_id:
+                    return nodes[hit[1]]
+
+        for s_id, scene in scenes.items():
+            for idx, node in enumerate(scene["nodes"]):
                 if node["id"] == item_id:
+                    self._node_lookup[item_id] = (s_id, idx)
                     return node
+        self._node_lookup.pop(item_id, None)
         return None
 
     def find_scene_by_name(self, name: str) -> dict:

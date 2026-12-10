@@ -1,3 +1,4 @@
+# /components/functions/inspector/__init__.py
 from components.functions.inspector.scrubby_widget import ScrubLabel, should_record_history
 from components.functions.inspector.transform_section import TransformSection
 from components.functions.inspector.opacity_section import (

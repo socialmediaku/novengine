@@ -1,3 +1,4 @@
+# /components/animations/slide_anim.py
 from PySide6.QtCore import QPoint, QPropertyAnimation, QEasingCurve
 from PySide6.QtWidgets import QWidget, QGraphicsOpacityEffect
 

@@ -3,6 +3,7 @@ import os
 import json
 from PySide6.QtCore import Qt, QRect, QRectF
 from PySide6.QtGui import QColor, QPainter, QPen, QBrush, QFont, QPixmap, QPainterPath
+from components.functions.pixmap_cache import get_pixmap, get_scaled_pixmap
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QFormLayout, QLabel,
     QLineEdit, QTextEdit, QSpinBox, QCheckBox, QPushButton,
@@ -133,16 +134,16 @@ def paint_dialog_box(painter: QPainter, rect: QRect, box_data: dict, scale: floa
     img_path = box_data.get("image_path", "")
     has_valid_img = bool(img_path and os.path.isfile(img_path))
     if has_valid_img:
-        pix = QPixmap(img_path)
+        pix = get_pixmap(img_path)
         if not pix.isNull():
             fit = box_data.get("image_fit", "stretch")
             if fit == "contain":
-                scaled = pix.scaled(rect.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                scaled = get_scaled_pixmap(img_path, rect.width(), rect.height(), Qt.KeepAspectRatio)
                 tx = rect.x() + (rect.width() - scaled.width()) // 2
                 ty = rect.y() + (rect.height() - scaled.height()) // 2
                 painter.drawPixmap(tx, ty, scaled)
             elif fit == "cover":
-                scaled = pix.scaled(rect.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+                scaled = get_scaled_pixmap(img_path, rect.width(), rect.height(), Qt.KeepAspectRatioByExpanding)
                 sx = max(0, (scaled.width() - rect.width()) // 2)
                 sy = max(0, (scaled.height() - rect.height()) // 2)
                 painter.drawPixmap(rect, scaled, QRect(sx, sy, rect.width(), rect.height()))
@@ -284,9 +285,9 @@ class DialogBoxImageDropZone(QLabel):
 
     def update_preview(self, img_path: str):
         if img_path and os.path.isfile(img_path):
-            pix = QPixmap(img_path)
+            pix = get_scaled_pixmap(img_path, 160, 52, Qt.KeepAspectRatio)
             if not pix.isNull():
-                self.setPixmap(pix.scaled(160, 52, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+                self.setPixmap(pix)
                 self.setToolTip(img_path)
                 return
         self.setPixmap(QPixmap())

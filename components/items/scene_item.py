@@ -1,7 +1,10 @@
+# /components/items/scene_item.py
 import os
 from PySide6.QtCore import Qt, QRect
 from PySide6.QtGui import QColor, QPainter, QPixmap
 from PySide6.QtWidgets import QFormLayout, QLineEdit
+
+from components.functions.pixmap_cache import get_pixmap
 
 from components.items.base_item import (
     BaseInspectorSection, ColorPickerButton, BackgroundDropBox
@@ -31,7 +34,7 @@ def paint_scene_background(painter: QPainter, rect: QRect, scene: dict, default_
 
     bg_img_path = str(scene.get("bg_image_path", "")).strip()
     if bg_img_path and os.path.isfile(bg_img_path):
-        pix = QPixmap(bg_img_path)
+        pix = get_pixmap(bg_img_path)
         if not pix.isNull():
             painter.drawPixmap(rect, pix)
 

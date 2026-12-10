@@ -1,3 +1,4 @@
+# /components/animations/__init__.py
 from .typewriter_anim import TYPEWRITER_TEMPLATE, get_typewriter_updates, TypewriterRunner
 from .fade_anim import FADE_IN_TEMPLATE, FADE_OUT_TEMPLATE, run_fade_animation
 from .slide_anim import SLIDE_UP_TEMPLATE, SLIDE_LEFT_TEMPLATE, run_slide_animation

@@ -1,3 +1,4 @@
+# /components/functions/inspector/transform_section.py
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QFormLayout, QLabel, QSpinBox
 from components.functions.inspector.scrubby_widget import ScrubLabel, should_record_history
 

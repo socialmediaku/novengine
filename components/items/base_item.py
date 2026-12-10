@@ -1,6 +1,8 @@
+# /components/items/base_item.py
 import os
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPixmap
+from components.functions.pixmap_cache import get_scaled_pixmap
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit,
     QLabel, QPushButton, QSlider, QSpinBox, QColorDialog, QFrame, QSizePolicy
@@ -398,10 +400,19 @@ class BackgroundDropBox(QWidget):
         current = self.manager.get_item_by_id(self.item_id) or {}
         img_path = str(current.get(self.field_key, "")).strip()
 
+        # Lewati kerja ulang (decode/scale/setStyleSheet) jika gambar tidak berubah.
+        try:
+            mtime = os.path.getmtime(img_path) if img_path else 0
+        except OSError:
+            mtime = -1
+        sync_key = (img_path, mtime)
+        if getattr(self, "_last_sync_key", None) == sync_key:
+            return
+        self._last_sync_key = sync_key
+
         if img_path and os.path.isfile(img_path):
-            pix = QPixmap(img_path)
-            if not pix.isNull():
-                scaled = pix.scaled(200, 84, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            scaled = get_scaled_pixmap(img_path, 200, 84, Qt.KeepAspectRatio)
+            if not scaled.isNull():
                 self.drop_box.setPixmap(scaled)
                 self.drop_box.setText("")
                 self.lbl_filename.setText(os.path.basename(img_path))

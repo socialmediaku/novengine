@@ -12,9 +12,11 @@ from PySide6.QtWidgets import (
 
 from components.functions.add_item import ItemManager
 from components.functions.animation_templates import AnimationLibraryPanel
+from components.functions.gameplay_loader import GameplayPreloader
 from components.panels.hierarchy_panel import HierarchyPanel
 from components.panels.folder_panel import FolderPanel
 from components.panels.dialog_panel import DialogPanel
+from components.panels.timeline_panel import TimelinePanel
 from components.panels.inspector_panel import InspectorPanel
 from components.canvas.scene_viewport import SceneViewport, GameplayViewport
 from components.alerts.save_alert import SaveAlert
@@ -378,6 +380,10 @@ class NovEngineEditor(QMainWindow):
 
         self.scene_viewport = SceneViewport(self.item_manager)
         self.gameplay_viewport = GameplayViewport(self.item_manager)
+        self.gameplay_preloader = GameplayPreloader(
+            self.item_manager, self.gameplay_viewport, parent=self
+        )
+        self.gameplay_preloader.ready_to_play.connect(self._on_gameplay_ready_to_start)
 
         self.viewport_tabs.addTab(self.scene_viewport, "Scene")
         self.viewport_tabs.addTab(self.gameplay_viewport, "Gameplay")
@@ -405,10 +411,17 @@ class NovEngineEditor(QMainWindow):
         self.dialog_panel = DialogPanel(
             self.item_manager, load_pixmap_fn=load_pixmap, load_icon_fn=load_icon
         )
+        self.timeline_panel = TimelinePanel(
+            self.item_manager,
+            dialog_panel=self.dialog_panel,
+            load_pixmap_fn=load_pixmap,
+            load_icon_fn=load_icon,
+        )
+        self.timeline_panel.timeline_finished.connect(self._on_timeline_finished)
 
         self.bottom_tabs.addTab(self.folder_panel, "Folder")
         self.bottom_tabs.addTab(self.dialog_panel, "Dialog")
-        self.bottom_tabs.addTab(self._create_placeholder_panel("Audio, BGM & Event Timeline"), "Timeline")
+        self.bottom_tabs.addTab(self.timeline_panel, "Timeline")
         self.bottom_tabs.addTab(self._create_placeholder_panel("Debug Logs & Console Output"), "Debug")
 
         center_splitter.addWidget(self.viewport_tabs)
@@ -446,24 +459,37 @@ class NovEngineEditor(QMainWindow):
         l.addWidget(lbl)
         return w
 
+    def _on_timeline_finished(self):
+        # Saat seluruh Scene & Dialog di Timeline selesai dijalankan
+        if self.title_bar.btn_play.isChecked():
+            self.title_bar.btn_play.setChecked(False)
+
+    def _on_gameplay_ready_to_start(self):
+        """Dipanggil setelah preloader selesai menyiapkan aset di balik layar."""
+        self.timeline_panel.reset_timeline()
+        for start_fn_name in ("start_playback", "play", "restart"):
+            fn = getattr(self.gameplay_viewport, start_fn_name, None)
+            if callable(fn):
+                fn()
+                break
+
     def _on_viewport_tab_changed(self, index: int):
-        # Jika user berpindah ke tab Gameplay secara manual maupun lewat Play, mulai dari sequence paling awal
+        # Mulai dari Scene #1 Dialog #1 dengan smooth preloader saat masuk ke tab Gameplay
         if self.viewport_tabs.widget(index) is self.gameplay_viewport:
-            self.dialog_panel.reset_sequence()
+            self.gameplay_preloader.start_smooth_play()
+        else:
+            self.gameplay_preloader.cancel()
 
     def on_play_toggled(self, checked: bool):
         if checked:
             self.title_bar.btn_pause.setChecked(False)
-            self.viewport_tabs.setCurrentWidget(self.gameplay_viewport)
-            # Otomatis reset ke sequence paling awal (Step #1) saat baru di-Play
-            self.dialog_panel.reset_sequence()
-            for start_fn_name in ("start_playback", "play", "restart"):
-                fn = getattr(self.gameplay_viewport, start_fn_name, None)
-                if callable(fn):
-                    fn()
-                    break
+            if self.viewport_tabs.currentWidget() is not self.gameplay_viewport:
+                self.viewport_tabs.setCurrentWidget(self.gameplay_viewport)
+            else:
+                self.gameplay_preloader.start_smooth_play()
         else:
             self.title_bar.btn_pause.setChecked(False)
+            self.gameplay_preloader.cancel()
             self.viewport_tabs.setCurrentWidget(self.scene_viewport)
 
     def on_pause_toggled(self, checked: bool):
@@ -471,8 +497,11 @@ class NovEngineEditor(QMainWindow):
             self.title_bar.btn_pause.setChecked(False)
 
     def on_skip_clicked(self):
-        if not self.title_bar.btn_pause.isChecked():
-            self.dialog_panel.handle_gameplay_click(self.gameplay_viewport)
+        if (
+            not self.title_bar.btn_pause.isChecked()
+            and not self.gameplay_preloader.overlay.isVisible()
+        ):
+            self.timeline_panel.handle_gameplay_click(self.gameplay_viewport)
 
     def _setup_shortcuts(self):
         app = QApplication.instance()
@@ -495,8 +524,9 @@ class NovEngineEditor(QMainWindow):
         etype = event.type()
 
         # Klik kiri di mana saja pada layar Gameplay (ditangkap 1x per klik, bebas propagasi ganda):
+        # - Abaikan klik saat overlay loading masih aktif
         # - Jika dialog memiliki animasi yang sedang berjalan -> selesaikan animasinya dulu
-        # - Jika tidak ada animasi / animasi sudah selesai -> pindah ke sequence berikutnya
+        # - Jika dialog di Scene 1 selesai -> otomatis lanjut ke Scene 2 beserta isi dialognya
         if etype in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease) and event.button() == Qt.LeftButton:
             in_gameplay = (
                 obj is self.gameplay_viewport
@@ -506,6 +536,7 @@ class NovEngineEditor(QMainWindow):
                 in_gameplay
                 and self.viewport_tabs.currentWidget() is self.gameplay_viewport
                 and not self.title_bar.btn_pause.isChecked()
+                and not self.gameplay_preloader.overlay.isVisible()
             ):
                 if etype == QEvent.MouseButtonPress:
                     self._gameplay_mouse_pressed = True
@@ -521,7 +552,7 @@ class NovEngineEditor(QMainWindow):
                         return True
                     self._last_gameplay_click_ms = now_ms
 
-                    self.dialog_panel.handle_gameplay_click(self.gameplay_viewport)
+                    self.timeline_panel.handle_gameplay_click(self.gameplay_viewport)
                     return True
 
         if etype == QEvent.KeyPress:
@@ -549,7 +580,6 @@ class NovEngineEditor(QMainWindow):
         else:
             self.setWindowTitle("NOV Engine")
 
-
     def save_project(self):
         file_path = self.item_manager.current_project_path
 
@@ -573,7 +603,6 @@ class NovEngineEditor(QMainWindow):
                 error=str(e),
                 path=file_path
             )
-
 
     def save_project_as(self):
         file_path, _ = QFileDialog.getSaveFileName(
@@ -603,7 +632,6 @@ class NovEngineEditor(QMainWindow):
                 path=file_path
             )
 
-
     def open_project(self):
         file_path, _ = QFileDialog.getOpenFileName(
             self,
@@ -623,7 +651,6 @@ class NovEngineEditor(QMainWindow):
                     "Gagal Membuka Project",
                     str(e)
                 )
-
 
     def undo_action(self):
         self.item_manager.undo()
